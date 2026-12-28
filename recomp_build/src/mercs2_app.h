@@ -1,0 +1,394 @@
+// mercenaries2 - ReXGlue Recompiled Project (Phase 5: Native macOS UI & .app Bundle)
+//
+// - Writable VFS cache: partition (cache:\$cache$\) backed by /Volumes/tb2/mercenaries2-mac/data/cache
+// - Writable profile/save user_data_root under /Volumes/tb2/mercenaries2-mac/data/user
+// - In-bundle MoltenVK ICD wiring (OnPreSetup)
+// - Native macOS AppKit menu bar (OnPostSetup / OnShutdown)
+// - Crash diagnostics + indirect dispatch tolerance
+
+#pragma once
+
+#include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <string>
+#include <system_error>
+#if defined(__APPLE__) || defined(__unix__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
+#include <rex/audio/nop/nop_audio_system.h>
+#include <rex/cvar.h>
+#include <rex/filesystem.h>
+#include <rex/filesystem/devices/host_path_device.h>
+#include <rex/filesystem/vfs.h>
+#include <rex/hook.h>
+#include <rex/logging.h>
+#include <rex/rex_app.h>
+
+#include "macos_ui/mercenaries2_menu.h"
+#include "macos_ui/vulkan_icd_setup.hpp"
+
+// Guest 60 FPS unlock: override weak generated symbol `sub_82571890` (SetFramePacing on
+// frame controller 0x8365F980, writing vblank target [obj+11528], flag [obj+11532], dirty
+// bit [obj+11544]). Pandemic's embedded preset "Loose Hybrid 30" passes r4=2 (60 Hz / 2 =
+// 30 FPS). Clamping requested targets > 1 down to 1 unlocks 60 FPS while keeping
+// video_mode_refresh_rate=60 and REX_VSYNC=true intact. Because this is a strong hook
+// overriding the weak symbol in generated/default/mercenaries2_recomp.82.cpp, codegen
+// regeneration will not overwrite it. Set MERCS2_LOCK_30FPS=1 to restore original pacing.
+REX_EXTERN(__imp__sub_82571890);
+REX_HOOK_RAW(sub_82571890) {
+  static const bool lock_30fps = [] {
+    const char* v = std::getenv("MERCS2_LOCK_30FPS");
+    return v && v[0] == '1';
+  }();
+
+  const uint32_t obj = ctx.r3.u32;
+  const uint32_t requested_target = ctx.r4.u32;
+  const uint32_t flag = ctx.r5.u8;
+
+  if (!lock_30fps && requested_target > 1u) {
+    ctx.r4.u64 = 1u;
+  }
+
+  static std::atomic<uint32_t> log_count{0};
+  const uint32_t n = log_count.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n <= 8) {
+    REXLOG_INFO(
+        "Mercs2App: SetFramePacing(obj=0x{:08X}, target={} -> {}, flag={}) [MERCS2_LOCK_30FPS={}]",
+        obj, requested_target, ctx.r4.u32, flag, lock_30fps ? 1 : 0);
+  }
+
+  __imp__sub_82571890(ctx, base);
+}
+
+namespace mercs2_diag {
+void InstallFallbackExceptionHandler();
+void UninstallFallbackExceptionHandler();
+}  // namespace mercs2_diag
+
+class Mercs2App : public rex::ReXApp {
+ public:
+  using rex::ReXApp::ReXApp;
+
+  static std::unique_ptr<rex::ui::WindowedApp> Create(
+      rex::ui::WindowedAppContext& ctx) {
+    return std::unique_ptr<Mercs2App>(
+        new Mercs2App(ctx, "mercenaries2", PPCImageConfig));
+  }
+
+  void OnConfigurePaths(rex::PathConfig& paths) override {
+    const std::filesystem::path workspace = ResolveWorkspaceFolder();
+    std::error_code ec;
+
+    if (paths.game_data_root.empty()) {
+      const auto extracted = workspace / "extracted";
+      if (std::filesystem::is_directory(extracted, ec)) {
+        paths.game_data_root = extracted;
+      }
+    }
+
+    if (paths.user_data_root.empty() ||
+        rex::cvar::GetFlagSource("user_data_root") == rex::cvar::Source::kDefault) {
+      paths.user_data_root = workspace / "data" / "user";
+    }
+    if (paths.cache_root.empty() ||
+        rex::cvar::GetFlagSource("cache_root") == rex::cvar::Source::kDefault) {
+      paths.cache_root = workspace / "data" / "cache";
+    }
+    if (paths.update_data_root.empty() ||
+        rex::cvar::GetFlagSource("update_data_root") == rex::cvar::Source::kDefault) {
+      paths.update_data_root = workspace / "data" / "update";
+    }
+
+    if (mercenaries2::vulkan_icd::IsRunningFromAppBundle()) {
+      if (const char* home = std::getenv("HOME"); home && home[0]) {
+        paths.config_path = std::filesystem::path(home) / "Library" / "Application Support" /
+                            "Mercenaries 2" / "mercenaries2.toml";
+      }
+    }
+
+    std::filesystem::create_directories(paths.user_data_root, ec);
+    std::filesystem::create_directories(paths.cache_root, ec);
+    std::filesystem::create_directories(paths.cache_root / "$cache$", ec);
+    std::filesystem::create_directories(paths.update_data_root, ec);
+  }
+
+  void OnConfigureLogging(rex::LogConfig& config) override {
+    if (mercenaries2::vulkan_icd::IsRunningFromAppBundle()) {
+      const std::filesystem::path workspace = ResolveWorkspaceFolder();
+      std::error_code ec;
+      if (!workspace.empty() && std::filesystem::is_directory(workspace, ec)) {
+        config.log_dir = workspace / "logs";
+        std::filesystem::create_directories(config.log_dir, ec);
+      } else if (const char* home = std::getenv("HOME"); home && home[0]) {
+        config.log_dir = std::filesystem::path(home) / "Library" / "Logs" / "Mercenaries 2";
+      }
+    }
+  }
+
+  void OnPreSetup(rex::RuntimeConfig& config) override {
+    if (config.gpu_plugin.empty()) {
+      config.gpu_plugin = "xenos";
+    }
+    if (const char* v = std::getenv("MERCS2_NOP_AUDIO"); v && v[0] == '1') {
+      config.audio_factory = rex::audio::nop::NopAudioSystem::Create;
+    }
+
+#if defined(__APPLE__)
+    // Before any Vulkan init: point the loader at the bundled MoltenVK ICD
+    // (or build-tree vulkan/ fallback).
+    mercenaries2::vulkan_icd::SetupVulkanIcd();
+
+    if (const char* v = std::getenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS"); !v || !v[0]) {
+      setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "0", 1);
+    }
+
+    setenv("REX_ANISOTROPIC_OVERRIDE", "5", 0);
+    setenv("REX_VSYNC", "true", 0);
+
+    // Phase 6A: Keep FBO render target path (FSI causes tile corruption at 3x on MoltenVK 1.4.3)
+    // and keep readback_resolve off (fast causes rainbow corruption on FBO).
+    // Keep occlusion queries on 1000-sample fallback, allow invalid fetch constants, and preserve
+    // clear_memory_page_state; all remain overridable via env vars or CLI flags.
+    setenv("REX_RENDER_TARGET_PATH_VULKAN", "fbo", 0);
+    setenv("REX_OCCLUSION_QUERY_ENABLE", "false", 0);
+    setenv("REX_GPU_ALLOW_INVALID_FETCH_CONSTANTS", "true", 0);
+    setenv("REX_CLEAR_MEMORY_PAGE_STATE", "true", 0);
+    // Mercenaries 2 PgWaterHeightMapFP renders ocean height (~ -29.5) into k_16_16 [-32..+32].
+    // Without full-range SNORM16, R16G16_SNORM clamps -29.5 to -1.0, projecting the ocean 170m
+    // up into the sky.
+    setenv("REX_SNORM16_RENDER_TARGET_FULL_RANGE", "true", 0);
+#endif
+  }
+
+  // Runs after SetupPresentation() has loaded librexgpu-xenos.dylib (so GPU cvars are
+  // registered and have already replayed config TOML, REX_* env vars, and CLI flags),
+  // and before ConstructRuntime() starts the CommandProcessor / TextureCache.
+  std::optional<rex::PathConfig> OnFinalizePaths(
+      const rex::PathConfig& defaults,
+      std::function<void(rex::PathConfig)> resume) override {
+    (void)resume;
+#if defined(__APPLE__)
+    constexpr int kDefaultScale = 2;
+
+    auto parse_env_scale = [](const char* env_name) -> int {
+      const char* v = std::getenv(env_name);
+      if (!v || !v[0]) return -1;
+      char* end = nullptr;
+      long parsed = std::strtol(v, &end, 10);
+      if (end == v || parsed < 1) return -1;
+      return static_cast<int>(std::clamp<long>(parsed, 1, 8));
+    };
+
+    const bool has_shared_flag =
+        rex::cvar::GetFlagSource("resolution_scale") != rex::cvar::Source::kDefault;
+    int shared_scale = -1;
+    if (has_shared_flag) {
+      shared_scale = std::clamp<int>(rex::cvar::Query<int32_t>("resolution_scale"), 1, 8);
+    } else {
+      // Legacy shorthand alias supported alongside REX_RESOLUTION_SCALE.
+      shared_scale = parse_env_scale("REX_DRAW_RESOLUTION_SCALE");
+    }
+
+    const int fallback_scale = (shared_scale > 0) ? shared_scale : kDefaultScale;
+    bool applied_startup_default = false;
+
+    if (rex::cvar::GetFlagSource("draw_resolution_scale_x") == rex::cvar::Source::kDefault) {
+      rex::cvar::SetFlagByName("draw_resolution_scale_x", std::to_string(fallback_scale));
+      applied_startup_default = true;
+    }
+    if (rex::cvar::GetFlagSource("draw_resolution_scale_y") == rex::cvar::Source::kDefault) {
+      rex::cvar::SetFlagByName("draw_resolution_scale_y", std::to_string(fallback_scale));
+      applied_startup_default = true;
+    }
+
+    // Both flags have kRequiresRestart, but CommandProcessor has not initialized yet, so
+    // these values take effect immediately on this launch.
+    if (applied_startup_default) {
+      rex::cvar::ClearPendingRestartFlags();
+    }
+
+    const int effective_x =
+        std::max(1, static_cast<int>(rex::cvar::Query<int32_t>("draw_resolution_scale_x")));
+    const int effective_y =
+        std::max(1, static_cast<int>(rex::cvar::Query<int32_t>("draw_resolution_scale_y")));
+
+    if (rex::cvar::GetFlagSource("present_effect") == rex::cvar::Source::kDefault) {
+      rex::cvar::SetFlagByName("present_effect",
+                               (effective_x >= 3 && effective_y >= 3) ? "bilinear" : "fsr");
+    }
+
+    REXLOG_INFO("Mercs2App: Effective draw_resolution_scale={}x{}, present_effect={}",
+                effective_x, effective_y, rex::cvar::GetFlagByName("present_effect"));
+#endif
+    return defaults;
+  }
+
+  void OnPostSetup() override {
+    mercs2_diag::InstallFallbackExceptionHandler();
+
+    // Mount writable VFS cache: partition (cache:\$cache$\) for Pandemic's Pangea engine.
+    // ReXGlue SDK intentionally skips registering cache: by default; Mercenaries 2 uses
+    // cache:\$cache$\ for streaming/scratch data.
+    if (auto* rt = runtime()) {
+      if (auto* vfs = rt->file_system()) {
+        const std::filesystem::path host_cache =
+            cache_root().empty()
+                ? std::filesystem::path("/Volumes/tb2/mercenaries2-mac/data/cache")
+                : cache_root();
+        std::error_code ec;
+        std::filesystem::create_directories(host_cache / "$cache$", ec);
+
+        constexpr const char* kCacheDevicePath = "\\Device\\Mercs2Cache";
+        auto cache_device = std::make_unique<rex::filesystem::HostPathDevice>(
+            kCacheDevicePath, host_cache, /*read_only=*/false, /*allow_share_delete=*/true);
+        if (cache_device->Initialize() && vfs->RegisterDevice(std::move(cache_device))) {
+          vfs->RegisterSymbolicLink("cache:", kCacheDevicePath);
+          REXLOG_INFO("Mercs2App: Mounted writable VFS cache: -> {} ({})", kCacheDevicePath,
+                      host_cache.string());
+          std::fprintf(stderr, "[mercs2] Mounted writable VFS cache: -> %s\n",
+                       host_cache.string().c_str());
+        } else {
+          REXLOG_WARN("Mercs2App: Failed to mount writable VFS cache: at {}",
+                      host_cache.string());
+          std::fprintf(stderr, "[mercs2] WARNING: Failed to mount VFS cache: at %s\n",
+                       host_cache.string().c_str());
+        }
+      }
+
+      // Optional fast-boot toggle: MERCS2_SKIP_INTROS=1 flips PlayIntroMovies default '1' -> '0'
+      // at VA 0x820CE252 (" PlayIntroMovies    1 ") in guest .rdata. Off by default.
+      if (const char* skip = std::getenv("MERCS2_SKIP_INTROS"); skip && skip[0] == '1') {
+        if (auto* mem = rt->memory()) {
+          constexpr uint32_t kPlayIntroMoviesDefaultByteVA = 0x820CE252;
+          if (auto* byte_ptr = mem->TranslateVirtual<uint8_t*>(kPlayIntroMoviesDefaultByteVA)) {
+            if (*byte_ptr == static_cast<uint8_t>('1')) {
+#if defined(__APPLE__) || defined(__unix__)
+              const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+              auto* page_base = reinterpret_cast<void*>(
+                  reinterpret_cast<uintptr_t>(byte_ptr) & ~(page_sz - 1));
+              const bool unprotected = (mprotect(page_base, page_sz, PROT_READ | PROT_WRITE) == 0);
+              if (unprotected) {
+                *byte_ptr = static_cast<uint8_t>('0');
+                mprotect(page_base, page_sz, PROT_READ);
+                REXLOG_INFO(
+                    "Mercs2App: MERCS2_SKIP_INTROS=1 active — patched PlayIntroMovies default at "
+                    "0x{:08X} ('1' -> '0')",
+                    kPlayIntroMoviesDefaultByteVA);
+                std::fprintf(
+                    stderr,
+                    "[mercs2] MERCS2_SKIP_INTROS=1: patched PlayIntroMovies at 0x%08X ('1' -> '0')\n",
+                    kPlayIntroMoviesDefaultByteVA);
+              } else {
+                REXLOG_WARN("Mercs2App: MERCS2_SKIP_INTROS=1 failed to mprotect page at 0x{:08X}",
+                            kPlayIntroMoviesDefaultByteVA);
+              }
+#else
+              *byte_ptr = static_cast<uint8_t>('0');
+#endif
+            } else {
+              REXLOG_WARN(
+                  "Mercs2App: MERCS2_SKIP_INTROS=1 skipped — unexpected byte 0x{:02X} at 0x{:08X}",
+                  *byte_ptr, kPlayIntroMoviesDefaultByteVA);
+            }
+          }
+        }
+      }
+    }
+
+#if defined(__APPLE__)
+    mercenaries2::ui::Mercenaries2MenuConfig menu_config;
+    menu_config.app_name = "Mercenaries 2";
+    menu_config.save_data_dir = user_data_root();
+    menu_config.logs_dir = log_dir();
+
+    menu_config.on_toggle_settings = [this] {
+      app_context().CallInUIThread([this] { ToggleSettingsOverlay(); });
+    };
+    menu_config.is_settings_open = [this] { return IsSettingsOverlayOpen(); };
+
+    menu_config.on_toggle_fullscreen = [this] {
+      app_context().CallInUIThread([this] {
+        if (window()) {
+          const bool next = !window()->IsFullscreen();
+          window()->SetFullscreen(next);
+          rex::cvar::SetFlagByName("fullscreen", next ? "true" : "false");
+        }
+      });
+    };
+    menu_config.is_fullscreen = [this] { return window() && window()->IsFullscreen(); };
+
+    menu_config.on_toggle_vsync = [] {
+      const bool cur = rex::cvar::Query<bool>("vsync");
+      rex::cvar::SetFlagByName("vsync", cur ? "false" : "true");
+    };
+    menu_config.is_vsync_enabled = [] { return rex::cvar::Query<bool>("vsync"); };
+
+    // Resolution scale cycle: 1x -> 2x -> 3x -> 4x -> 1x.
+    menu_config.on_cycle_resolution_scale = [] {
+      static const int kScales[] = {1, 2, 3, 4};
+      const int cur = rex::cvar::Query<int32_t>("draw_resolution_scale_x");
+      int next = kScales[0];
+      for (int i = 0; i < 4; ++i) {
+        if (kScales[i] == cur) {
+          next = kScales[(i + 1) % 4];
+          break;
+        }
+      }
+      rex::cvar::SetFlagByName("draw_resolution_scale_x", std::to_string(next));
+      rex::cvar::SetFlagByName("draw_resolution_scale_y", std::to_string(next));
+      if (rex::cvar::GetFlagSource("present_effect") == rex::cvar::Source::kDefault) {
+        rex::cvar::SetFlagByName("present_effect", next >= 3 ? "bilinear" : "fsr");
+      }
+    };
+    menu_config.resolution_scale_label = [] {
+      return std::to_string(rex::cvar::Query<int32_t>("draw_resolution_scale_x")) + "x";
+    };
+
+    menu_config.on_close_window = [this] {
+      app_context().CallInUIThread([this] {
+        if (window()) {
+          window()->RequestClose();
+        }
+      });
+    };
+
+    mercenaries2::ui::InstallMercenaries2MenuBar(std::move(menu_config));
+#endif
+  }
+
+  void OnCreateDialogs(rex::ui::ImGuiDrawer* drawer) override {
+    (void)drawer;
+    if (window()) {
+      window()->SetTitle("Mercenaries 2: World in Flames");
+    }
+  }
+
+  void OnShutdown() override {
+#if defined(__APPLE__)
+    mercenaries2::ui::UninstallMercenaries2MenuBar();
+#endif
+    mercs2_diag::UninstallFallbackExceptionHandler();
+  }
+
+ private:
+  static std::filesystem::path ResolveWorkspaceFolder() {
+    std::error_code ec;
+    if (mercenaries2::vulkan_icd::IsRunningFromAppBundle()) {
+      const auto exe_dir = mercenaries2::vulkan_icd::GetExecutableFolder();
+      // <workspace>/Mercenaries 2.app/Contents/MacOS -> parent^3 = <workspace>
+      const auto bundle_parent = exe_dir.parent_path().parent_path().parent_path();
+      if (std::filesystem::is_directory(bundle_parent / "extracted", ec)) {
+        return bundle_parent;
+      }
+    }
+    return std::filesystem::path("/Volumes/tb2/mercenaries2-mac");
+  }
+};

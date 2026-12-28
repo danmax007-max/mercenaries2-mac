@@ -1,0 +1,34 @@
+# Game assets, saves, caches, and packaged bundles
+extracted/
+data/
+*.app/
+*.iso
+*.xex
+*.xsh
+*.xpso
+phase6_audit/*.bin
+.DS_Store
+
+# Build trees and compiled artifacts
+build/
+out/
+recomp_build/build/
+recomp_build/out/
+thirdparty/rexglue-sdk/build/
+thirdparty/rexglue-sdk/out/
+thirdparty/rexglue-sdk/thirdparty/
+thirdparty/rexglue-sdk/tools/binutils/
+phase6_audit/extract_xex
+**/*.o
+**/*.a
+**/*.dylib
+
+# Runtime logs & shader dumps (keep Hermes audit reports)
+logs/*
+!logs/hermes_*.md
+
+# Bulk generated C++ (keep patched sub_828C7E50 crash-guard file)
+recomp_build/generated/*
+!recomp_build/generated/default/
+recomp_build/generated/default/*
+!recomp_build/generated/default/mercenaries2_recomp.135.cpp

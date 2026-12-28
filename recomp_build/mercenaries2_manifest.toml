@@ -1,0 +1,62 @@
+# Mercenaries 2: World in Flames (Xbox 360) - ReXGlue Manifest
+# Title ID: 0x45410828 | Entry Point: 0x82584A40
+
+[project]
+name = "mercenaries2"
+sdk_version = "0.10.0"
+game_root = "../extracted"
+
+[entrypoint]
+file_path = "../extracted/default.xex"
+out_directory_path = "generated/default"
+includes = []
+
+[entrypoint.functions]
+# Tail-call / branch target from 0x8288F0D4 (b 0x828892C0)
+0x828892C0 = {}
+# Separate tail-called function (0x8223D340..0x8223D454) after sub_8223D270/sub_8223D2C8;
+# registering it eliminates all 13 unresolved conditional branch errors in its body.
+0x8223D340 = {}
+
+# Phase 4 Iteration 1: indirect call targets caught by dispatch_tolerance (NoopTrap)
+0x82163E10 = {} # lr=0x825D86FC
+0x828ACBC8 = {} # lr=0x8288AEBC
+0x823D9128 = {} # lr=0x82408A00
+0x82382CE8 = {} # lr=0x82380DD0
+0x82389690 = {} # lr=0x8238118C
+0x82897088 = {} # lr=0x828AD570
+
+# Phase 4 Iteration 2: Title Screen / Scaleform GFx indirect call targets caught by NoopTrap
+0x82731E88 = {} # lr=0x8274B04C
+0x8271C668 = {} # lr=0x8271D9BC
+0x8278EE80 = {} # lr=0x82724834
+
+# Phase 4 Iteration 3: Title Screen / Scaleform GFx indirect call targets caught by NoopTrap
+0x82834C10 = {} # lr=0x828386A0
+0x826FC5E0 = {} # lr=0x82737D24
+
+# Phase 5/6 Start-Lock Fix: 0x82720550 (caught on Press START, lr=0x82797CC8) + 17 missing
+# sibling leaf/this-adjuster thunks from Scaleform GFx / UI vtables (.rdata 0x82060000..0x8206C000)
+0x82720550 = {} # lr=0x82797CC8 (vtable[+0x78] -> vtable[+0x68] event dispatch forwarder)
+0x82720560 = {} # sibling this-adjuster thunk (addi r3,-16; b 0x827212E0)
+0x8277F398 = {} # sibling this-adjuster thunk (addi r3,-100; b 0x82780850)
+0x8270A068 = {} # Scaleform UI delegating virtual thunk
+0x8270A080 = {} # Scaleform UI delegating virtual thunk
+0x8270A098 = {} # Scaleform UI delegating virtual thunk
+0x8270A0B0 = {} # Scaleform UI delegating virtual thunk
+0x8270A0C8 = {} # Scaleform UI delegating virtual thunk
+0x8270A0E0 = {} # Scaleform UI delegating virtual thunk
+0x8270A0F8 = {} # Scaleform UI delegating virtual thunk
+0x8270A110 = {} # Scaleform UI delegating virtual thunk
+0x8271BB90 = {} # Scaleform UI default-arg thunk
+0x8271C618 = {} # Scaleform UI null-checked getter thunk
+0x8271C640 = {} # Scaleform UI null-checked getter thunk
+0x82731F40 = {} # Scaleform UI virtual forwarder thunk
+0x82731F58 = {} # Scaleform UI virtual forwarder thunk
+0x82740E38 = {} # Scaleform UI this-adjuster thunk
+0x827BF880 = {} # Scaleform UI leaf getter thunk
+
+# Character Select -> Mission 1 Loading Screen Fix:
+# Bytecode VM opcode handler registered by sub_8222E480 (only missing handler out of 35;
+# leaf function 0x8222EE70..0x8222EE9C, twin of registered 0x8222EEA0, called via bctrl at 0x8222EE2C).
+0x8222EE70 = {} # lr=0x8222EE2C (sub_8222ED78 bytecode VM opcode handler)

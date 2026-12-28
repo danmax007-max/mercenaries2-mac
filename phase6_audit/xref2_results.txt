@@ -1,0 +1,49 @@
+"Adaptive Framerate"  VA 0x820d2570: BE ptrs=0 LE ptrs=0
+"Variable Framerate"  VA 0x820d2584: BE ptrs=0 LE ptrs=0
+"Hybrid Framerate"  VA 0x820d2598: BE ptrs=0 LE ptrs=0
+" F8 Toggle FPS"  VA 0x820cfc4f: BE ptrs=0 LE ptrs=0
+" [framerate] "  VA 0x820cdd47: BE ptrs=0 LE ptrs=0
+"PlayIntroMovies"  VA 0x820d8668: BE ptrs=1 LE ptrs=0
+    ptr @ 0x00b8628 (GAP@0xb8628)  -> table entry VA 0x820b8628
+    ctx @ 0x00b8608: 820d86ac 82345330 820d869c 82345378 820d868c 823453c0 820d8678 82345438 820d8668 82345ac8 820d8654 82345af8 820d8640 82345b28 820d8630 82345b58 820d861c 82345b88 820d8608 82345bb8
+" PlayIntroMovies 1 "  VA 0x820ce23e: BE ptrs=0 LE ptrs=0
+"%s\%s.bik"  VA 0x820effec: BE ptrs=0 LE ptrs=0
+"timestep"  VA 0x8201e6bc: BE ptrs=5 LE ptrs=0
+    ptr @ 0x0a808f8 (.data+0x390f8)  -> table entry VA 0x82a808f8
+    ptr @ 0x0a8cee8 (.data+0x456e8)  -> table entry VA 0x82a8cee8
+    ptr @ 0x0a99640 (.data+0x51e40)  -> table entry VA 0x82a99640
+    ptr @ 0x0aa6170 (.data+0x5e970)  -> table entry VA 0x82aa6170
+    ptr @ 0x0ab3168 (.data+0x6b968)  -> table entry VA 0x82ab3168
+    ctx @ 0x0a808d8: 00000000 00000000 820126dc 00000000 00000000 160c0000 00000000 00000000 8201e6bc 00000000 00000000 0b000000 04000000 00000000 8201e6ac 00000000 00000000 0c000000 04000000 00000000
+"motionTimestep"  VA 0x8203d280: BE ptrs=7 LE ptrs=0
+    ptr @ 0x0ae8130 (.data+0xa0930)  -> table entry VA 0x82ae8130
+    ptr @ 0x0aef140 (.data+0xa7940)  -> table entry VA 0x82aef140
+    ptr @ 0x0af6158 (.data+0xae958)  -> table entry VA 0x82af6158
+    ptr @ 0x0afd2c8 (.data+0xb5ac8)  -> table entry VA 0x82afd2c8
+    ptr @ 0x0b04588 (.data+0xbcd88)  -> table entry VA 0x82b04588
+    ptr @ 0x0b0bb48 (.data+0xc4348)  -> table entry VA 0x82b0bb48
+    ptr @ 0x0b13300 (.data+0xcbb00)  -> table entry VA 0x82b13300
+    ctx @ 0x0ae8110: 00000000 00000000 82015fc8 00000000 00000000 130b0000 00000000 00000000 8203d280 00000000 00000000 130b0000 00000000 00000000 8203be6c 00000000 00000000 07000000 00000000 00000000
+"MtTimestep taken (ms)"  VA 0x820c796c: BE ptrs=0 LE ptrs=0
+"synchronizeFrameAndPhysicsTime"  VA 0x8203121c: BE ptrs=6 LE ptrs=0
+    ptr @ 0x0acc088 (.data+0x84888)  -> table entry VA 0x82acc088
+    ptr @ 0x0ad1800 (.data+0x8a000)  -> table entry VA 0x82ad1800
+    ptr @ 0x0ad6f30 (.data+0x8f730)  -> table entry VA 0x82ad6f30
+    ptr @ 0x0adc720 (.data+0x94f20)  -> table entry VA 0x82adc720
+    ptr @ 0x0ae1f10 (.data+0x9a710)  -> table entry VA 0x82ae1f10
+    ptr @ 0x0ae8ca0 (.data+0xa14a0)  -> table entry VA 0x82ae8ca0
+    ctx @ 0x0acc068: 00000000 00000000 8201813c 00000000 00000000 01000000 00000000 00000000 8203121c 00000000 00000000 01000000 00000000 00000000 8200a870 82e23738 00000000 1a140000 00000000 00000000
+"shadowQuality"  VA 0x82061488: BE ptrs=1 LE ptrs=0
+    ptr @ 0x0b4cfd0 (.data+0x1057d0)  -> table entry VA 0x82b4cfd0
+    ctx @ 0x0b4cfb0: 820614cc 00000052 820614bc 00000053 820614a8 00000054 82061498 00000055 82061488 00000056 82061478 00000057 82061468 00000058 00000000 ffffffff 820112b4 820112b4 820d74f4 8206145c
+"LODBias"  VA 0x8207d444: BE ptrs=1 LE ptrs=0
+    ptr @ 0x0b6029c (.data+0x118a9c)  -> table entry VA 0x82b6029c
+    ctx @ 0x0b6027c: 08010000 00000000 8207d464 09010000 00000000 8207d44c 0a010000 00000000 8207d444 0b040000 00000000 8207d43c 0c040000 00000001 8207d434 0d040000 00000001 8207d42c 0e040000 00000001
+"oFog"  VA 0x8207a4ec: BE ptrs=1 LE ptrs=0
+    ptr @ 0x007ca94 (GAP@0x7ca94)  -> table entry VA 0x8207ca94
+    ctx @ 0x007ca74: ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff 00000000 00000001 8207a4ec fffffffb 00000000 00000000 00000000 00000000 ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff
+1/60.0f Havok float  VA 0x82051984: BE ptrs=0 LE ptrs=0
+1/30.0f record #1  VA 0x82015160: BE ptrs=0 LE ptrs=0
+.data 30/60/120 table  VA 0x82b7d880: BE ptrs=0 LE ptrs=0
+.data 1/60 table  VA 0x82b7d8c0: BE ptrs=0 LE ptrs=0
+9.81 gravity  VA 0x820519ac: BE ptrs=0 LE ptrs=0
