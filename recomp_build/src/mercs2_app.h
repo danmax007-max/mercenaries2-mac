@@ -263,43 +263,97 @@ class Mercs2App : public rex::ReXApp {
         }
       }
 
-      // Optional fast-boot toggle: MERCS2_SKIP_INTROS=1 flips PlayIntroMovies default '1' -> '0'
-      // at VA 0x820CE252 (" PlayIntroMovies    1 ") in guest .rdata. Off by default.
-      if (const char* skip = std::getenv("MERCS2_SKIP_INTROS"); skip && skip[0] == '1') {
-        if (auto* mem = rt->memory()) {
-          constexpr uint32_t kPlayIntroMoviesDefaultByteVA = 0x820CE252;
-          if (auto* byte_ptr = mem->TranslateVirtual<uint8_t*>(kPlayIntroMoviesDefaultByteVA)) {
-            if (*byte_ptr == static_cast<uint8_t>('1')) {
+      // Helper to safely patch read-only guest .rdata bytes in-place (with mprotect).
+      auto patch_guest_rdata = [&](uint32_t va, const char* expected, const char* replacement,
+                                   size_t len) -> bool {
+        auto* mem = rt->memory();
+        if (!mem) return false;
+        auto* ptr = mem->TranslateVirtual<uint8_t*>(va);
+        if (!ptr || std::memcmp(ptr, expected, len) != 0) return false;
 #if defined(__APPLE__) || defined(__unix__)
-              const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-              auto* page_base = reinterpret_cast<void*>(
-                  reinterpret_cast<uintptr_t>(byte_ptr) & ~(page_sz - 1));
-              const bool unprotected = (mprotect(page_base, page_sz, PROT_READ | PROT_WRITE) == 0);
-              if (unprotected) {
-                *byte_ptr = static_cast<uint8_t>('0');
-                mprotect(page_base, page_sz, PROT_READ);
-                REXLOG_INFO(
-                    "Mercs2App: MERCS2_SKIP_INTROS=1 active — patched PlayIntroMovies default at "
-                    "0x{:08X} ('1' -> '0')",
-                    kPlayIntroMoviesDefaultByteVA);
-                std::fprintf(
-                    stderr,
-                    "[mercs2] MERCS2_SKIP_INTROS=1: patched PlayIntroMovies at 0x%08X ('1' -> '0')\n",
-                    kPlayIntroMoviesDefaultByteVA);
-              } else {
-                REXLOG_WARN("Mercs2App: MERCS2_SKIP_INTROS=1 failed to mprotect page at 0x{:08X}",
-                            kPlayIntroMoviesDefaultByteVA);
-              }
-#else
-              *byte_ptr = static_cast<uint8_t>('0');
-#endif
-            } else {
-              REXLOG_WARN(
-                  "Mercs2App: MERCS2_SKIP_INTROS=1 skipped — unexpected byte 0x{:02X} at 0x{:08X}",
-                  *byte_ptr, kPlayIntroMoviesDefaultByteVA);
-            }
-          }
+        const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+        const uintptr_t start = reinterpret_cast<uintptr_t>(ptr) & ~(page_sz - 1);
+        const uintptr_t end =
+            (reinterpret_cast<uintptr_t>(ptr) + len + page_sz - 1) & ~(page_sz - 1);
+        if (mprotect(reinterpret_cast<void*>(start), end - start, PROT_READ | PROT_WRITE) != 0) {
+          return false;
         }
+        std::memcpy(ptr, replacement, len);
+        mprotect(reinterpret_cast<void*>(start), end - start, PROT_READ);
+#else
+        std::memcpy(ptr, replacement, len);
+#endif
+        return true;
+      };
+
+      // QoL 1: Permanent intro skip (default-on). Flips PlayIntroMovies default '1' -> '0' at
+      // VA 0x820CE252 (" PlayIntroMovies    1 ") in guest .rdata.
+      // Opt out with MERCS2_PLAY_INTROS=1 or MERCS2_SKIP_INTROS=0.
+      const char* play_intros_env = std::getenv("MERCS2_PLAY_INTROS");
+      const char* skip_intros_env = std::getenv("MERCS2_SKIP_INTROS");
+      const bool restore_intros =
+          (play_intros_env && play_intros_env[0] == '1') ||
+          (skip_intros_env && skip_intros_env[0] == '0');
+      if (!restore_intros) {
+        constexpr uint32_t kPlayIntroMoviesDefaultByteVA = 0x820CE252;
+        if (patch_guest_rdata(kPlayIntroMoviesDefaultByteVA, "1", "0", 1)) {
+          REXLOG_INFO(
+              "Mercs2App: Intro skip active (PlayIntroMovies at 0x{:08X} '1' -> '0'; "
+              "set MERCS2_PLAY_INTROS=1 to restore)",
+              kPlayIntroMoviesDefaultByteVA);
+          std::fprintf(
+              stderr,
+              "[mercs2] Intro skip active (PlayIntroMovies '1' -> '0'; set MERCS2_PLAY_INTROS=1 "
+              "to restore)\n");
+        } else {
+          REXLOG_WARN("Mercs2App: Intro skip failed to patch 0x{:08X}",
+                      kPlayIntroMoviesDefaultByteVA);
+        }
+      } else {
+        REXLOG_INFO("Mercs2App: Stock intro movies restored (MERCS2_PLAY_INTROS=1 / SKIP=0)");
+        std::fprintf(stderr, "[mercs2] Stock intro movies restored\n");
+      }
+
+      // QoL 2: Higher TreeImposterFarClipAdjust draw distance (default 1500, 3x stock 500).
+      // Tunable via MERCS2_TREE_FAR_CLIP=<int> clamped to [250, 4000] (500 restores stock).
+      // Path A in-place byte-safe patch using trailing tab/comment whitespace (zero layout shift):
+      //   Site 1 (0x820CF18D): "500\t\t"  (5 bytes) -> "%-4d\t"  (followed by "# far clip...")
+      //   Site 2 (0x820CF581, [x360]): "500\t# " (6 bytes) -> "%-4d\t#" (followed by "far clip...")
+      int tree_far_clip = 1500;
+      if (const char* v = std::getenv("MERCS2_TREE_FAR_CLIP"); v && v[0]) {
+        char* end = nullptr;
+        long parsed = std::strtol(v, &end, 10);
+        if (end != v) {
+          tree_far_clip = static_cast<int>(std::clamp<long>(parsed, 250, 4000));
+        }
+      }
+      if (tree_far_clip != 500) {
+        char site1_buf[8];
+        char site2_buf[8];
+        std::snprintf(site1_buf, sizeof(site1_buf), "%-4d\t", tree_far_clip);
+        std::snprintf(site2_buf, sizeof(site2_buf), "%-4d\t#", tree_far_clip);
+        constexpr uint32_t kTreeFarClipSite1VA = 0x820CF18D;
+        constexpr uint32_t kTreeFarClipSite2VA = 0x820CF581;
+        const bool ok1 = patch_guest_rdata(kTreeFarClipSite1VA, "500\t\t", site1_buf, 5);
+        const bool ok2 = patch_guest_rdata(kTreeFarClipSite2VA, "500\t# ", site2_buf, 6);
+        if (ok1 || ok2) {
+          REXLOG_INFO(
+              "Mercs2App: TreeImposterFarClipAdjust at 0x{:08X}({})/0x{:08X}({}): 500 -> {} "
+              "(set MERCS2_TREE_FAR_CLIP=500 for stock)",
+              kTreeFarClipSite1VA, ok1 ? "ok" : "skip", kTreeFarClipSite2VA, ok2 ? "ok" : "skip",
+              tree_far_clip);
+          std::fprintf(
+              stderr,
+              "[mercs2] TreeImposterFarClipAdjust at 0x%08X/0x%08X: 500 -> %d "
+              "(set MERCS2_TREE_FAR_CLIP=500 for stock)\n",
+              kTreeFarClipSite1VA, kTreeFarClipSite2VA, tree_far_clip);
+        } else {
+          REXLOG_WARN("Mercs2App: TreeImposterFarClipAdjust patch failed at 0x{:08X}/0x{:08X}",
+                      kTreeFarClipSite1VA, kTreeFarClipSite2VA);
+        }
+      } else {
+        REXLOG_INFO("Mercs2App: TreeImposterFarClipAdjust kept at stock 500");
+        std::fprintf(stderr, "[mercs2] TreeImposterFarClipAdjust: stock 500\n");
       }
     }
 
