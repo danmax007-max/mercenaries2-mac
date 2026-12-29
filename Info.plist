@@ -57,13 +57,6 @@
 		<!-- MoltenVK: keep queue submits async (reference-bundle tuning). -->
 		<key>MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS</key>
 		<string>0</string>
-		<!-- Boot-time internal resolution scale (3x = 2160p-class from the
-		     720p X360 native res). The View menu's Resolution Scale item cycles
-		     the draw_resolution_scale_x/y cvars at runtime. -->
-		<key>REX_DRAW_RESOLUTION_SCALE_X</key>
-		<string>3</string>
-		<key>REX_DRAW_RESOLUTION_SCALE_Y</key>
-		<string>3</string>
 	</dict>
 </dict>
 </plist>
