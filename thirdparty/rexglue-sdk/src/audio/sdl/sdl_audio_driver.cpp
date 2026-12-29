@@ -57,6 +57,15 @@ bool SDLAudioDriver::Initialize() {
   sdl_device_channels_ = frame_channels_;
   sdl_stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &desired_spec,
                                           SDLCallback, this);
+  if (!sdl_stream_ && desired_spec.channels > 2) {
+    const std::string first_err = SDL_GetError();
+    REXAPU_WARN("SDL_OpenAudioDeviceStream() {}-ch open failed ({}); falling back to 2-ch stereo",
+                desired_spec.channels, first_err);
+    desired_spec.channels = 2;
+    sdl_device_channels_ = 2;
+    sdl_stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &desired_spec,
+                                            SDLCallback, this);
+  }
   if (!sdl_stream_) {
     REXAPU_ERROR("SDL_OpenAudioDeviceStream() failed: {}", SDL_GetError());
     return false;
@@ -75,7 +84,7 @@ bool SDLAudioDriver::Initialize() {
 
   // A 1-channel device gets the stereo fold too, then SDL collapses to mono.
   // Handing it a 6ch stream instead would use SDL's own downmix.
-  if (obtained_spec.channels <= 2) {
+  if (sdl_device_channels_ != 2 && obtained_spec.channels <= 2) {
     SDL_DestroyAudioStream(sdl_stream_);
     sdl_stream_ = nullptr;
     desired_spec.channels = 2;

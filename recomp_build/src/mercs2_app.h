@@ -68,6 +68,71 @@ REX_HOOK_RAW(sub_82571890) {
   __imp__sub_82571890(ctx, base);
 }
 
+// Defense-in-depth NULL guards for PalSoundEngineXenon (vtable 0x82076268, singleton 0x82E7D800).
+// If host audio init fails (or MERCS2_NOP_AUDIO=1 is used), [PalSoundEngineXenon + 516] remains
+// NULL; these 5 vtable methods (+36..+52) dereference [r3 + 516] without a NULL check (crashing
+// at guest 0x00000150 in sub_82835400 during Mission 1 load).
+namespace mercs2_audio_guard {
+inline bool IsSoundEngineDriverNull(PPCContext& ctx, uint8_t* base, const char* fn_name) {
+  if (ctx.r3.u32 == 0 || REX_LOAD_U32(ctx.r3.u32 + 516) == 0) {
+    static std::atomic<bool> logged{false};
+    if (!logged.exchange(true, std::memory_order_relaxed)) {
+      REXLOG_WARN(
+          "Mercs2App: PalSoundEngineXenon NULL driver guard triggered in {} (this=0x{:08X}, "
+          "lr=0x{:08X}); returning cleanly",
+          fn_name, ctx.r3.u32, static_cast<uint32_t>(ctx.lr));
+    }
+    return true;
+  }
+  return false;
+}
+}  // namespace mercs2_audio_guard
+
+REX_EXTERN(__imp__sub_828353B0);
+REX_HOOK_RAW(sub_828353B0) {
+  if (mercs2_audio_guard::IsSoundEngineDriverNull(ctx, base, "sub_828353B0")) {
+    ctx.r3.s64 = 0;
+    return;
+  }
+  __imp__sub_828353B0(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_828353C8);
+REX_HOOK_RAW(sub_828353C8) {
+  if (mercs2_audio_guard::IsSoundEngineDriverNull(ctx, base, "sub_828353C8")) {
+    ctx.r3.s64 = 0;
+    return;
+  }
+  __imp__sub_828353C8(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_828353E8);
+REX_HOOK_RAW(sub_828353E8) {
+  if (mercs2_audio_guard::IsSoundEngineDriverNull(ctx, base, "sub_828353E8")) {
+    ctx.r3.s64 = 0;
+    return;
+  }
+  __imp__sub_828353E8(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_82835400);
+REX_HOOK_RAW(sub_82835400) {
+  if (mercs2_audio_guard::IsSoundEngineDriverNull(ctx, base, "sub_82835400")) {
+    ctx.r3.s64 = 0;
+    return;
+  }
+  __imp__sub_82835400(ctx, base);
+}
+
+REX_EXTERN(__imp__sub_82835418);
+REX_HOOK_RAW(sub_82835418) {
+  if (mercs2_audio_guard::IsSoundEngineDriverNull(ctx, base, "sub_82835418")) {
+    ctx.r3.s64 = 0;
+    return;
+  }
+  __imp__sub_82835418(ctx, base);
+}
+
 namespace mercs2_diag {
 void InstallFallbackExceptionHandler();
 void UninstallFallbackExceptionHandler();
