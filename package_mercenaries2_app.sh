@@ -163,7 +163,7 @@ log "Copying vulkan tree into Contents/Resources/vulkan/ (self-contained ICD res
 cp -R "$VULKAN_SRC" "$APP/Contents/Resources/vulkan"
 
 if [ -z "${APP_ICON:-}" ]; then
-    for cand in "$PROJECT_DIR/AppIcon.icns" "$HERE/AppIcon.icns"; do
+    for cand in "$PROJECT_DIR/recomp_build/assets/AppIcon.icns" "$PROJECT_DIR/AppIcon.icns" "$HERE/AppIcon.icns"; do
         if [ -f "$cand" ]; then
             APP_ICON="$cand"
             break
