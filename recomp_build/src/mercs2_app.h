@@ -66,6 +66,74 @@ REX_HOOK_RAW(sub_82571890) {
   }
 
   __imp__sub_82571890(ctx, base);
+
+  // 3D shadow reach: MERCS2_SHADOW_DIST=<float> (default 30.0f = 3x stock, clamped [5.0, 100.0];
+  // set MERCS2_SHADOW_DIST=10 for stock 10.0f). Renderer singleton *0x82DE7A20 stores
+  // ShadowBaseDistance at +11200 (+0x2BC0), initialized to 10.0f by the constructor and updated by
+  // SetShadowBaseDistance (sub_82318038). Reads/logs the live transition once after renderer init.
+  {
+    constexpr uint32_t kRendererMgrPtrVA = 0x82DE7A20;
+    constexpr uint32_t kShadowBaseDistOffset = 11200;  // 0x2BC0
+    const uint32_t mgr = REX_LOAD_U32(kRendererMgrPtrVA);
+    if (mgr != 0) {
+      static const float shadow_dist_target = [] {
+        const char* v = std::getenv("MERCS2_SHADOW_DIST");
+        if (!v || !v[0]) return 30.0f;
+        char* end = nullptr;
+        float parsed = std::strtof(v, &end);
+        if (end == v || parsed <= 0.0f) return 30.0f;
+        return std::clamp(parsed, 5.0f, 100.0f);
+      }();
+      static std::atomic<bool> logged_shadow_dist{false};
+      const uint32_t raw_cur = REX_LOAD_U32(mgr + kShadowBaseDistOffset);
+      float cur_dist = 0.0f;
+      std::memcpy(&cur_dist, &raw_cur, sizeof(float));
+      const bool apply_override = (shadow_dist_target != 10.0f);
+      if (apply_override) {
+        uint32_t raw_new = 0;
+        std::memcpy(&raw_new, &shadow_dist_target, sizeof(float));
+        REX_STORE_U32(mgr + kShadowBaseDistOffset, raw_new);
+      }
+      if (!logged_shadow_dist.exchange(true, std::memory_order_relaxed)) {
+        if (apply_override) {
+          REXLOG_INFO(
+              "Mercs2App: ShadowBaseDistance [*0x{:08X}+0x2BC0] (mgr=0x{:08X}): {:.2f} -> {:.2f} "
+              "(set MERCS2_SHADOW_DIST=10 for stock)",
+              kRendererMgrPtrVA, mgr, cur_dist, shadow_dist_target);
+          std::fprintf(stderr,
+                       "[mercs2] ShadowBaseDistance (mgr=0x%08X): %.2f -> %.2f "
+                       "(set MERCS2_SHADOW_DIST=10 for stock)\n",
+                       mgr, cur_dist, shadow_dist_target);
+        } else {
+          REXLOG_INFO(
+              "Mercs2App: ShadowBaseDistance [*0x{:08X}+0x2BC0] (mgr=0x{:08X}): stock {:.2f}",
+              kRendererMgrPtrVA, mgr, cur_dist);
+        }
+      }
+    }
+  }
+}
+
+// Keep MERCS2_SHADOW_DIST active if a level script invokes SetShadowBaseDistance (sub_82318038).
+REX_EXTERN(__imp__sub_82318038);
+REX_HOOK_RAW(sub_82318038) {
+  __imp__sub_82318038(ctx, base);
+  static const float shadow_dist_target = [] {
+    const char* v = std::getenv("MERCS2_SHADOW_DIST");
+    if (!v || !v[0]) return 30.0f;
+    char* end = nullptr;
+    float parsed = std::strtof(v, &end);
+    if (end == v || parsed <= 0.0f) return 30.0f;
+    return std::clamp(parsed, 5.0f, 100.0f);
+  }();
+  if (shadow_dist_target != 10.0f) {
+    const uint32_t mgr = REX_LOAD_U32(0x82DE7A20);
+    if (mgr != 0) {
+      uint32_t raw_new = 0;
+      std::memcpy(&raw_new, &shadow_dist_target, sizeof(float));
+      REX_STORE_U32(mgr + 11200, raw_new);
+    }
+  }
 }
 
 // Defense-in-depth NULL guards for PalSoundEngineXenon (vtable 0x82076268, singleton 0x82E7D800).
@@ -217,6 +285,8 @@ class Mercs2App : public rex::ReXApp {
 
     setenv("REX_ANISOTROPIC_OVERRIDE", "5", 0);
     setenv("REX_VSYNC", "true", 0);
+    setenv("REX_PRESENT_EFFECT", "cas", 0);
+    setenv("REX_PRESENT_CAS_ADDITIONAL_SHARPNESS", "0.35", 0);
 
     // Phase 6A: Keep FBO render target path (FSI causes tile corruption at 3x on MoltenVK 1.4.3)
     // and keep readback_resolve off (fast causes rainbow corruption on FBO).
@@ -286,12 +356,17 @@ class Mercs2App : public rex::ReXApp {
         std::max(1, static_cast<int>(rex::cvar::Query<int32_t>("draw_resolution_scale_y")));
 
     if (rex::cvar::GetFlagSource("present_effect") == rex::cvar::Source::kDefault) {
-      rex::cvar::SetFlagByName("present_effect",
-                               (effective_x >= 3 && effective_y >= 3) ? "bilinear" : "fsr");
+      rex::cvar::SetFlagByName("present_effect", "cas");
+    }
+    if (rex::cvar::GetFlagSource("present_cas_additional_sharpness") ==
+        rex::cvar::Source::kDefault) {
+      rex::cvar::SetFlagByName("present_cas_additional_sharpness", "0.35");
     }
 
-    REXLOG_INFO("Mercs2App: Effective draw_resolution_scale={}x{}, present_effect={}",
-                effective_x, effective_y, rex::cvar::GetFlagByName("present_effect"));
+    REXLOG_INFO(
+        "Mercs2App: Effective draw_resolution_scale={}x{}, present_effect={} (cas_sharp={:.2f})",
+        effective_x, effective_y, rex::cvar::GetFlagByName("present_effect"),
+        rex::cvar::Query<double>("present_cas_additional_sharpness"));
 #endif
     return defaults;
   }
@@ -379,17 +454,17 @@ class Mercs2App : public rex::ReXApp {
         std::fprintf(stderr, "[mercs2] Stock intro movies restored\n");
       }
 
-      // QoL 2: Higher TreeImposterFarClipAdjust draw distance (default 1500, 3x stock 500).
-      // Tunable via MERCS2_TREE_FAR_CLIP=<int> clamped to [250, 4000] (500 restores stock).
+      // QoL 2: Higher TreeImposterFarClipAdjust draw distance (default 6000, 12x stock 500).
+      // Tunable via MERCS2_TREE_FAR_CLIP=<int> clamped to [250, 9999] (500 restores stock).
       // Path A in-place byte-safe patch using trailing tab/comment whitespace (zero layout shift):
       //   Site 1 (0x820CF18D): "500\t\t"  (5 bytes) -> "%-4d\t"  (followed by "# far clip...")
       //   Site 2 (0x820CF581, [x360]): "500\t# " (6 bytes) -> "%-4d\t#" (followed by "far clip...")
-      int tree_far_clip = 1500;
+      int tree_far_clip = 6000;
       if (const char* v = std::getenv("MERCS2_TREE_FAR_CLIP"); v && v[0]) {
         char* end = nullptr;
         long parsed = std::strtol(v, &end, 10);
         if (end != v) {
-          tree_far_clip = static_cast<int>(std::clamp<long>(parsed, 250, 4000));
+          tree_far_clip = static_cast<int>(std::clamp<long>(parsed, 250, 9999));
         }
       }
       if (tree_far_clip != 500) {
@@ -419,6 +494,76 @@ class Mercs2App : public rex::ReXApp {
       } else {
         REXLOG_INFO("Mercs2App: TreeImposterFarClipAdjust kept at stock 500");
         std::fprintf(stderr, "[mercs2] TreeImposterFarClipAdjust: stock 500\n");
+      }
+
+      // QoL 3: [animation] LOD distance table multiplier (MERCS2_ANIM_LOD_SCALE=<float>,
+      // default 2.5 = 2.5x stock, clamped [0.5, 4.0]; set MERCS2_ANIM_LOD_SCALE=1.0 for stock).
+      // Each row in 0x820D0AE9..0x820D0FB5 uses two tabs ("\t\t") after the distance integer,
+      // allowing zero-shift in-place scaling within each row's exact digit budget while
+      // preserving strict ascending order (< 1000).
+      float anim_lod_scale = 2.5f;
+      if (const char* v = std::getenv("MERCS2_ANIM_LOD_SCALE"); v && v[0]) {
+        char* end = nullptr;
+        float parsed = std::strtof(v, &end);
+        if (end != v && parsed > 0.0f) {
+          anim_lod_scale = std::clamp(parsed, 0.5f, 4.0f);
+        }
+      }
+      if (anim_lod_scale != 1.0f) {
+        struct AnimLodRow {
+          uint32_t va;
+          const char* expected;
+          size_t len;
+          int stock_val;
+          int max_val;
+          char trail;
+          bool new_table;
+        };
+        static constexpr AnimLodRow kAnimLodRows[] = {
+            // LodDefault: 25, 60, 80 (cap 1000)
+            {0x820D0B0E, "25\t\t", 4, 25, 997, '\t', true},
+            {0x820D0B24, "60\t\t", 4, 60, 998, '\t', false},
+            {0x820D0B3A, "80\t\t", 4, 80, 999, '\t', false},
+            // LodDriver: 5, 10, 20 (cap 1000)
+            {0x820D0BA0, "5\t\t", 3, 5, 99, '\t', true},
+            {0x820D0BB4, "10\t\t", 4, 10, 998, '\t', false},
+            {0x820D0BC9, "20\t\t", 4, 20, 999, '\t', false},
+            // LodPassenger: 5, 10 (cap 1000)
+            {0x820D0C37, "5\t\t", 3, 5, 99, '\t', true},
+            {0x820D0C4E, "10\t\t", 4, 10, 999, '\t', false},
+            // LodGunner: 15, 30, 60 (cap 1000)
+            {0x820D0CBE, "15\t\t", 4, 15, 997, '\t', true},
+            {0x820D0CD3, "30\t\t", 4, 30, 998, '\t', false},
+            {0x820D0CE8, "60\t\t", 4, 60, 999, '\t', false},
+            // LodRiderEnterExit: 60, 100 (cap 1000)
+            {0x820D0D67, "60\t\t", 4, 60, 998, '\t', true},
+            {0x820D0D83, "100\t\t", 5, 100, 999, '\t', false},
+            // LodRagdoll: 60, 100 (cap 1000)
+            {0x820D0DEE, "60\t\t", 4, 60, 998, '\t', true},
+            {0x820D0E04, "100\t\t", 5, 100, 999, '\t', false},
+            // LodMaxFootPinningDistance: "60 " at 0x820D0FB1..0x820D0FB3 before '\n'
+            {0x820D0FB1, "60 ", 3, 60, 99, ' ', true},
+        };
+        int prev_val = 0;
+        int patched_rows = 0;
+        for (const auto& row : kAnimLodRows) {
+          if (row.new_table) prev_val = 0;
+          int scaled = static_cast<int>(row.stock_val * anim_lod_scale + 0.5f);
+          scaled = std::clamp(scaled, prev_val + 1, row.max_val);
+          if (scaled <= prev_val) continue;
+          char buf[8];
+          const int width = static_cast<int>(row.len) - 1;
+          std::snprintf(buf, sizeof(buf), "%-*d%c", width, scaled, row.trail);
+          if (std::strlen(buf) == row.len &&
+              patch_guest_rdata(row.va, row.expected, buf, row.len)) {
+            ++patched_rows;
+            prev_val = scaled;
+          }
+        }
+        REXLOG_INFO("Mercs2App: MERCS2_ANIM_LOD_SCALE={:.2f} applied ({}/16 [animation] rows)",
+                    anim_lod_scale, patched_rows);
+        std::fprintf(stderr, "[mercs2] MERCS2_ANIM_LOD_SCALE=%.2f applied (%d/16 rows)\n",
+                     anim_lod_scale, patched_rows);
       }
     }
 
